@@ -1,30 +1,30 @@
 {
   "catalog": {
-    "owners": 2907,
-    "packages": 42218,
-    "repositories": 17120
+    "owners": 2908,
+    "packages": 42276,
+    "repositories": 17136
   },
-  "data_date": "2026-12-03",
+  "data_date": "2026-12-04",
   "identity": {
     "branch": "master",
     "name": "backage",
     "owner": "ipitio"
   },
   "observations_written": {
-    "package_rows": 1218,
-    "version_rows": 28492
+    "package_rows": 2343,
+    "version_rows": 51779
   },
   "outcome": "graceful_stop",
-  "publication_date": "2026-12-04",
+  "publication_date": "2026-12-05",
   "release": {
-    "asset_id": 830329933,
+    "asset_id": 834515086,
     "tag": "v2026.12.0"
   },
-  "run_id": "47224609974",
+  "run_id": "47404530000",
   "schema_version": 1,
   "snapshot": {
     "name": "index.db",
-    "sha256": "708609d35c9b5656d24071d631a196f5d80c8fb9b5d765482f85b2af3d8c0f54",
-    "size_bytes": 1151369216
+    "sha256": "f7c2c0cb31642ac0142b24554a31a151b3c0b5918bc47294c485a4c1a8feb087",
+    "size_bytes": 1170509824
   }
 }
