@@ -1,8 +1,8 @@
 {
   "catalog": {
-    "owners": 2966,
-    "packages": 42865,
-    "repositories": 17427
+    "owners": 2965,
+    "packages": 42841,
+    "repositories": 17441
   },
   "data_date": "2026-12-24",
   "identity": {
@@ -11,20 +11,20 @@
     "owner": "ipitio"
   },
   "observations_written": {
-    "package_rows": 17,
-    "version_rows": 377
+    "package_rows": 1769,
+    "version_rows": 40299
   },
   "outcome": "completed",
-  "publication_date": "2026-12-24",
+  "publication_date": "2026-12-25",
   "release": {
-    "asset_id": 931332769,
+    "asset_id": 937579228,
     "tag": "v2026.12.1"
   },
-  "run_id": "51471360232",
+  "run_id": "51675241372",
   "schema_version": 1,
   "snapshot": {
     "name": "index.db",
-    "sha256": "46abb95b78fa1b8a27e1b89e3cebdf181bc53879d942c3db7945b50410c1f110",
-    "size_bytes": 1487454208
+    "sha256": "e7d493031a75ac879df6eb249d2e7a951d1672b07c5c5e562d4e701217e61b23",
+    "size_bytes": 1504878592
   }
 }
