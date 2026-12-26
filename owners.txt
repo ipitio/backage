@@ -89,14 +89,6 @@ write-erase
 3184165/thomasfriebel
 3184250/Cajun-Style
 3184312/diakula
-3184579/shaibal0
-3184580/rubenarana
-3184581/emoke
-3184582/satyamdhaker
-3184583/leo0growth
-3184584/shadowxtc
-3184585/jiraky
-3184586/alphacrc
 3184587/Flame87Play
 3184588/weidasheng
 3184589/tyvek77duck
