@@ -97,6 +97,4 @@ write-erase
 3186418/AppLetico
 3186790/anafarana
 3187025/jmcdermott45
-3187040/nodeki
 3187087/sebastianstoecklin
-3187203/fruit2jason
