@@ -202,5 +202,3 @@ write-erase
 3187420/hallnepal94
 3187421/TF300TUser
 3187422/leticiakiyomi
-3187423/china9van
-3187424/palmhandle5
