@@ -67,7 +67,6 @@ write-erase
 3179523/redrockzee
 3179561/lionss888
 3179572/totti240282
-3179781/aellwein
 3180083/alexandersch
 3180200/sofiacqueiros
 3180372/mifuyne
@@ -99,11 +98,5 @@ write-erase
 3187025/jmcdermott45
 3187087/sebastianstoecklin
 3187263/PennKalet
-3187314/michelo06
-3187315/anaduarte
-3187316/connorhaberl
-3187317/orgy
 3187377/cjameson519
-3187639/toiletturn12
-3187640/action3spruce
-3187641/ericdulcetti
+3187655/zprager
