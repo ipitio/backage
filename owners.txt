@@ -113,12 +113,8 @@ write-erase
 3188773/salvatiobueno
 3188907/seedbirth5
 3188908/drtomgstevens
-3189014/katherineyu
 3189015/burakguy
-3189016/need6bamboo
 3189017/PlaygroundTactics
-3189018/mcgufbd
-3189019/ShilpaMehta
 3189020/ugurekci
 3189022/birwin0000
 3189023/misha-abasov
@@ -128,7 +124,6 @@ write-erase
 3189027/dipjscott
 3189028/tauruscrush0
 3189029/dr-irani
-3189030/Deepak-Khetan
 3189031/Av8rMan
 3189033/astroosama
 3189034/DC-Karasz
@@ -212,3 +207,6 @@ write-erase
 3189118/5Ocakizle
 3189119/window90goal
 3189120/JoshuaBrent
+3189150/gitflava
+3189155/adtim
+3189195/HaoSs07
