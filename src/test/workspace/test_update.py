@@ -3,17 +3,18 @@
 import hashlib
 import os
 import secrets
-import sqlite3
 from collections.abc import Iterable, Mapping
 from datetime import date
 from pathlib import Path
 
+import httpx
 import pytest
 
 from bkg_py.application import ApplicationContext
 from bkg_py.database.composition import DatabaseRepositories
 from bkg_py.database.models import PackageRecord, PackageRef
 from bkg_py.database.settings import DatabaseSettings
+from bkg_py.github import GitHubClient, GitHubSettings
 from bkg_py.result import ExitStatus
 from bkg_py.workspace import GitSourceRepository, WorkflowHandoffControl
 from bkg_py.workspace import update as workspace_update
@@ -47,9 +48,7 @@ def _workflow_source(tmp_path: Path) -> tuple[Path, Path]:
 def _snapshot_payload(invocation: Path) -> None:
     archive = invocation / ".bkg" / ".snapshot" / "index.db"
     archive.parent.mkdir(parents=True)
-    with sqlite3.connect(archive) as database:
-        database.execute("create table payload (value text)")
-        database.execute("insert into payload values ('stored')")
+    DatabaseRepositories(DatabaseSettings(archive)).kernel.ensure_schema()
 
 
 def _set_workflow_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,6 +58,84 @@ def _set_workflow_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_REPO", "backage")
     monkeypatch.setenv("GITHUB_BRANCH", "master")
     monkeypatch.delenv("BKG_HANDOFF_CONTROL_REF", raising=False)
+
+
+@pytest.mark.parametrize(
+    "case", ["new", "retry", "published", "missing", "network", "transfer"]
+)
+def test_workflow_bootstrap_requires_empty_index_and_no_releases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Missing data must never turn an established fork into a fresh install."""
+
+    source, remote = _workflow_source(tmp_path)
+    if case not in {"published", "network", "transfer"}:
+        git(source, "push", "origin", "--delete", "index")
+    if case == "retry":
+        git(source, "branch", "-D", "index")
+        repository = GitSourceRepository(source)
+        repository.create_empty_branch("index")
+        repository.push_branch("index")
+    _set_workflow_environment(monkeypatch)
+    before = git(remote, "rev-parse", "master").stdout
+    started: list[bool] = []
+    diagnostics: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        if case == "transfer" and request.url.path.endswith("/latest"):
+            return httpx.Response(
+                200,
+                json={
+                    "assets": [
+                        {"name": "index.db", "url": "https://api.github.com/assets/1"}
+                    ]
+                },
+            )
+        if case in {"network", "transfer"}:
+            raise httpx.ConnectError("offline", request=request)
+        if request.url.path.endswith("/latest"):
+            return httpx.Response(404)
+        return httpx.Response(200, json=[{"assets": []}] if case == "missing" else [])
+
+    def client(*_args: object, **_kwargs: object) -> GitHubClient:
+        return GitHubClient(
+            GitHubSettings(token=TEST_GITHUB_TOKEN, user_agent="test", max_attempts=1),
+            client=httpx.Client(transport=httpx.MockTransport(respond)),
+        )
+
+    monkeypatch.setattr(ApplicationContext, "github_client", client)
+
+    def run(
+        _options: UpdateApplicationRequest,
+        app: ApplicationContext,
+        _handoff: WorkflowHandoffControl,
+        _baseline: str | None,
+    ) -> ExitStatus:
+        started.append(app.config.is_first == "true")
+        app.database.kernel.ensure_schema()
+        app.snapshots.prepare_database_snapshot()
+        return ExitStatus.SUCCESS
+
+    status = run_update_workflow(
+        UpdateWorkflowRequest(
+            root=tmp_path / "checkout",
+            invocation_directory=tmp_path,
+            clone_url=remote.as_uri(),
+        ),
+        UpdateWorkflowExecution(run, diagnostic=diagnostics.append),
+    )
+    if case in {"new", "retry"}:
+        assert status == ExitStatus.SUCCESS, diagnostics
+        assert started == [True]
+    else:
+        assert status == ExitStatus.NON_FATAL
+        assert not started
+        assert diagnostics
+        assert not (tmp_path / "checkout/index.db").exists()
+        assert git(remote, "rev-parse", "master").stdout == before
 
 
 def test_clone_url_credentials_are_captured_without_process_mutation(

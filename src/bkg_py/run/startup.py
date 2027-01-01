@@ -22,7 +22,7 @@ from ..files import atomic_text_output
 from ..orchestration import BatchRuntimeService
 from ..runtime import peak_resident_memory_mib
 from ..runtime_names import StateKey
-from ..snapshots import SnapshotError, SnapshotStore
+from ..snapshots import SnapshotStore
 from ..state import StateStore
 from ..workspace import WorkspaceError, read_index_package_catalog
 from .planning import PackageWorkPlanService, PackageWorkPlanSummary
@@ -284,11 +284,7 @@ class RunStartupService:  # pylint: disable=too-few-public-methods
 
     def _restore_snapshot(self) -> None:
         phase_started_at = self.execution.now()
-        try:
-            result = self.services.snapshots.restore_database_if_needed()
-        except (OSError, SnapshotError) as error:
-            self.execution.progress(f"Database snapshot restore skipped: {error}")
-            result = None
+        result = self.services.snapshots.restore_database_if_needed()
         if result is None:
             return
         self.execution.progress(result.message)

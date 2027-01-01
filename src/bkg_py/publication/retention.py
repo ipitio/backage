@@ -94,22 +94,6 @@ class ReleaseRetentionResult:
     dry_run: bool
 
 
-def release_has_rotation_archive(release: object) -> bool:
-    """Return whether release metadata carries a historical interval archive."""
-
-    if not isinstance(release, Mapping):
-        return False
-    assets = cast(Mapping[str, object], release).get("assets")
-    if not isinstance(assets, list):
-        return False
-    return any(
-        isinstance(asset, Mapping)
-        and isinstance((name := cast(Mapping[str, object], asset).get("name")), str)
-        and _ROTATION_ARCHIVE.fullmatch(name) is not None
-        for asset in cast(list[object], assets)
-    )
-
-
 def plan_release_retention(releases: object) -> ReleaseRetentionPlan:
     """Plan cleanup while preserving restore points and historical intervals."""
 

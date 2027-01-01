@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 
 from ..application import ApplicationContext
 from ..config import DEFAULT_GITHUB_OWNER, SettingsSnapshot
-from ..github import GitHubClient, GitHubError
+from ..github import GitHubError
 from ..result import ExitStatus
 from ..runtime import GracefulStop, resolve_executable
 from ..runtime_names import EnvironmentVariable as Env
@@ -304,46 +304,52 @@ class UpdateWorkflowService:  # pylint: disable=too-few-public-methods
         application: ApplicationContext,
         layout: WorkspaceLayout,
     ) -> None:
-        archive = application.snapshots.current_archive()
-        if archive is None and not layout.index_db.is_file():
-            started_at = self.execution.clock()
-            self._download_initial_snapshot(application)
-            self._log_phase("download-initial-db", started_at)
-            archive = application.snapshots.current_archive()
-
+        store = application.snapshots
+        archive = store.current_archive()
         if archive is not None:
             started_at = self.execution.clock()
-            try:
-                result = application.snapshots.restore_archive_if_needed(archive)
-            except (OSError, SnapshotError) as error:
-                self._recover_unhealthy_release(application)
-                raise SnapshotError(
-                    "Failed to restore the latest database snapshot"
-                ) from error
+            result = store.restore_archive_if_needed(archive)
             self.execution.progress(result.message)
             self._log_phase("restore-initial-db", started_at)
+        elif layout.index_db.is_file():
+            store.validate_database(layout.index_db)
+        else:
+            started_at = self.execution.clock()
+            archive = self._download_initial_snapshot(application)
+            self._log_phase("download-initial-db", started_at)
+            if archive is None:
+                return
 
         self._ensure_database_is_plausible(application, layout, archive)
 
-    def _download_initial_snapshot(self, application: ApplicationContext) -> None:
-        try:
-            with application.github_client(report=self.execution.progress) as client:
-                asset = application.snapshots.release_snapshot_asset(
-                    client,
-                    owner=application.config.github_owner,
-                    repo=application.config.github_repo,
-                )
-                if asset is None:
-                    self.execution.diagnostic(
-                        "No supported database snapshot asset found in release"
+    def _download_initial_snapshot(
+        self, application: ApplicationContext
+    ) -> SnapshotArchive | None:
+        """Return None only for a confirmed empty deployment."""
+
+        store = application.snapshots
+        owner = application.config.github_owner
+        repo = application.config.github_repo
+        with application.github_client(report=self.execution.progress) as client:
+            asset = store.release_snapshot_asset(client, owner=owner, repo=repo)
+            if asset is None:
+                hint = store.recovery_hint(client, owner=owner, repo=repo)
+                if hint is None and application.config.is_first == "true":
+                    self.execution.progress(
+                        "Empty index and no releases; initializing database"
                     )
-                    return
-                result = application.snapshots.download_release_snapshot(client, asset)
-        except (GitHubError, OSError, SnapshotError) as error:
-            self.execution.diagnostic(str(error))
-            return
+                    return None
+                raise SnapshotError(
+                    "No usable latest database snapshot. "
+                    + (
+                        hint
+                        or "Published index without a release; restore a verified DB"
+                    )
+                )
+            result = store.download_release_snapshot(client, asset)
         self.execution.progress(result.message)
         _ensure_database_gitignore(Path(application.config.root) / ".gitignore")
+        return result.archive
 
     def _ensure_database_is_plausible(
         self,
@@ -363,25 +369,9 @@ class UpdateWorkflowService:  # pylint: disable=too-few-public-methods
             and owner_count < index_owner_count // 2
             and snapshot_size < _MINIMUM_MAIN_SNAPSHOT_BYTES
         ):
-            backup = Path(f"{layout.index_db}.bak")
-            if backup.is_file():
-                backup.replace(layout.index_db)
-            self._recover_unhealthy_release(application)
-            raise SnapshotError("Failed to download the latest database")
-
-    def _recover_unhealthy_release(self, application: ApplicationContext) -> None:
-        if application.config.github_owner != DEFAULT_GITHUB_OWNER:
-            return
-        try:
-            with GitHubClient(application.github_settings) as client:
-                application.snapshots.delete_unhealthy_releases(
-                    client,
-                    owner=application.config.github_owner,
-                    repo=application.config.github_repo,
-                    progress=self.execution.progress,
-                )
-        except (GitHubError, OSError, SnapshotError) as error:
-            self.execution.diagnostic(str(error))
+            raise SnapshotError(
+                "Database snapshot is too small for the published index"
+            )
 
     @staticmethod
     def _prepare_state_file(source: Path, destination: Path) -> None:

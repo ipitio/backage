@@ -156,6 +156,11 @@ class GitIndexRepository(GitCommandRunner):
                 tracked_missing.append(path)
         return existing + tuple(tracked_missing)
 
+    def has_published_tree(self) -> bool:
+        """An empty bootstrap commit can survive a failed first setup."""
+
+        return bool(self._run(("ls-tree", "--name-only", "HEAD"), required=True).stdout)
+
     def top_level_directory_count(self) -> int:
         """Count tracked top-level directories without materializing them."""
 
@@ -282,7 +287,9 @@ class IndexWorkspacePreparer:  # pylint: disable=too-few-public-methods
         index_repository.set_sparse_root()
         index_repository.reset_hard(f"refs/remotes/origin/{index_branch}")
         self._log_phase("prepare-index-worktree", started_at)
-        return IndexWorkspacePreparation(first_run=not branch_exists)
+        return IndexWorkspacePreparation(
+            first_run=not index_repository.has_published_tree()
+        )
 
     def _validate_index_path(self, index_dir: Path) -> None:
         root = self.repository.path.resolve()

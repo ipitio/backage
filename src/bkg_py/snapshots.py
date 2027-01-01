@@ -16,9 +16,8 @@ from typing import BinaryIO, Literal, TextIO, cast
 from urllib.parse import quote
 
 from .config import RuntimeConfig
-from .files import atomic_binary_output, atomic_path, atomic_text_output
-from .github import GitHubClient, GitHubError
-from .publication.retention import release_has_rotation_archive
+from .files import atomic_path, atomic_text_output
+from .github import GitHubClient
 
 ArchiveKind = Literal["db", "db-zst", "sql-zst"]
 StopCheck = Callable[[], None]
@@ -28,8 +27,7 @@ _PROCESS_KILL_TIMEOUT_SECONDS = 5
 _PROCESS_POLL_SECONDS = 0.25
 _RELEASE_ASSET_KINDS: tuple[ArchiveKind, ...] = ("db", "db-zst", "sql-zst")
 _ROTATION_STAMP = re.compile(
-    r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}T[0-9]{2}\.[0-9]{2}\.[0-9]{2}"
-    r"\.[0-9]{6}Z"
+    r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}T[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}Z"
 )
 _SNAPSHOT_MODE = 0o666
 
@@ -151,9 +149,11 @@ class SnapshotStore:
         paths: SnapshotPaths,
         *,
         check_stop: StopCheck = lambda: None,
+        expected_tables: tuple[str, ...] = (),
     ) -> None:
         self.paths = paths
         self._check_stop = check_stop
+        self._expected_tables = expected_tables
 
     @classmethod
     def from_config(
@@ -164,7 +164,15 @@ class SnapshotStore:
     ) -> SnapshotStore:
         """Build a snapshot store from runtime configuration."""
 
-        return cls(SnapshotPaths.from_config(config), check_stop=check_stop)
+        return cls(
+            SnapshotPaths.from_config(config),
+            check_stop=check_stop,
+            expected_tables=(
+                config.owners_table,
+                config.packages_table,
+                "bkg_history_packages",
+            ),
+        )
 
     def archive_candidates(self) -> tuple[SnapshotArchive, ...]:
         """Return archive candidates in restore-preference order."""
@@ -248,6 +256,7 @@ class SnapshotStore:
         signature = sha256_file(archive.path, self._check_stop)
         archive_name = archive.path.name
         if self._restore_signature_matches_value(signature):
+            self.validate_database(self.paths.index_db)
             return SnapshotRestoreResult(
                 archive,
                 restored=False,
@@ -345,46 +354,31 @@ class SnapshotStore:
                 archive.path.unlink(missing_ok=True)
         return result
 
-    def delete_unhealthy_releases(
-        self,
-        client: GitHubClient,
-        *,
-        owner: str,
-        repo: str,
-        progress: Callable[[str], None] = lambda _message: None,
-    ) -> int:
-        """Delete latest releases until one contains a supported snapshot."""
+    def recovery_hint(
+        self, client: GitHubClient, *, owner: str, repo: str
+    ) -> str | None:
+        """Identify a possible restore point without applying an older release."""
 
-        deleted = 0
-        while True:
-            response = client.rest_json(_release_metadata_path(owner, repo, None))
-            release = response.value
-            if self.release_snapshot_asset_from_metadata(release) is not None:
-                return deleted
-            if not isinstance(release, Mapping):
-                raise SnapshotError("latest release metadata is not an object")
-            release_metadata = cast(Mapping[str, object], release)
-            release_id = release_metadata.get("id")
-            tag = release_metadata.get("tag_name")
-            if (
-                not isinstance(release_id, int)
-                or isinstance(release_id, bool)
-                or release_id <= 0
-            ):
-                raise SnapshotError("latest release metadata has no valid release ID")
-            if not isinstance(tag, str) or not tag:
-                raise SnapshotError("latest release metadata has no valid tag")
-            if release_has_rotation_archive(release_metadata):
-                raise SnapshotError(
-                    f"Refusing to delete latest release {tag}; it contains "
-                    "a historical database rotation archive"
+        releases: object = client.rest_json(
+            f"repos/{owner}/{repo}/releases?per_page=20"
+        ).value
+        if not isinstance(releases, list):
+            raise SnapshotError("invalid release list")
+        if not releases:
+            return None
+        for item in cast(list[object], releases):
+            if not isinstance(item, Mapping):
+                continue
+            release = cast(Mapping[str, object], item)
+            if release.get("draft") or release.get("prerelease"):
+                continue
+            asset = self.release_snapshot_asset_from_metadata(release)
+            if asset is not None:
+                return (
+                    f"Inspect {release.get('tag_name')} / {asset.name} for manual "
+                    "recovery; no rollback performed"
                 )
-            progress("Deleting the latest release...")
-            try:
-                client.rest_delete(f"repos/{owner}/{repo}/releases/{release_id}")
-            except GitHubError as error:
-                raise SnapshotError(f"Failed to delete latest release {tag}") from error
-            deleted += 1
+        return "No restore candidate found in the most recent 20 releases"
 
     def _write_restore_signature_value(self, signature: str) -> None:
         self.paths.restore_signature.parent.mkdir(parents=True, exist_ok=True)
@@ -408,8 +402,17 @@ class SnapshotStore:
         if not self.paths.index_db.exists():
             return
         try:
-            with sqlite3.connect(self.paths.index_db, isolation_level=None) as database:
-                database.execute("pragma wal_checkpoint(truncate)")
+            with closing(
+                sqlite3.connect(self.paths.index_db, isolation_level=None, timeout=5)
+            ) as database:
+                busy, frames, copied = database.execute(
+                    "pragma wal_checkpoint(truncate)"
+                ).fetchone()
+                if busy or frames != copied:
+                    raise SnapshotError(
+                        f"SQLite checkpoint incomplete: busy={busy}, "
+                        f"frames={frames}, copied={copied}"
+                    )
         except sqlite3.Error as error:
             raise SnapshotError(str(error)) from error
 
@@ -420,7 +423,11 @@ class SnapshotStore:
             raise SnapshotError(f"database does not exist: {self.paths.index_db}")
         self.checkpoint_database()
         self.paths.snapshot_directory.mkdir(parents=True, exist_ok=True)
-        self._copy_file_atomic(self.paths.index_db, self.paths.current_db_archive)
+        with atomic_path(
+            self.paths.current_db_archive, default_mode=_SNAPSHOT_MODE
+        ) as staged:
+            self._copy_file(self.paths.index_db, staged)
+            self.validate_database(staged, standalone=True)
         for archive in (self.paths.legacy_db_archive, self.paths.legacy_sql_archive):
             archive.unlink(missing_ok=True)
         self.write_restore_signature()
@@ -501,20 +508,10 @@ class SnapshotStore:
                 self._decompress_zstd_to_file(archive.path, temporary_database)
             else:
                 self._import_legacy_sql_archive(archive.path, temporary_database)
-            self._validate_database(temporary_database)
+            self.validate_database(temporary_database, standalone=True)
 
     def _copy_file(self, source: Path, destination: Path) -> None:
         with source.open("rb") as source_file, destination.open("wb") as output_file:
-            self._copy_stream(source_file, output_file)
-
-    def _copy_file_atomic(self, source: Path, destination: Path) -> None:
-        with (
-            source.open("rb") as source_file,
-            atomic_binary_output(
-                destination,
-                default_mode=_SNAPSHOT_MODE,
-            ) as output_file,
-        ):
             self._copy_stream(source_file, output_file)
 
     def _copy_stream(
@@ -612,10 +609,33 @@ class SnapshotStore:
             raise
         self._check_stop()
 
-    def _validate_database(self, path: Path) -> None:
+    def validate_database(self, path: Path, *, standalone: bool = False) -> None:
+        """Check a local database or an isolated, checkpointed snapshot before use."""
+
+        uri = path.resolve().as_uri() + "?mode=ro"
+        if standalone:
+            uri += "&immutable=1"
         try:
-            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as database:
-                database.execute("select name from sqlite_master limit 1").fetchone()
+            with closing(sqlite3.connect(uri, uri=True)) as database:
+                tables = {
+                    row[0]
+                    for row in database.execute(
+                        "select name from sqlite_master where type = 'table'"
+                    )
+                }
+                if not tables or (
+                    self._expected_tables and tables.isdisjoint(self._expected_tables)
+                ):
+                    raise SnapshotError(
+                        "invalid restored database: expected tables missing"
+                    )
+                if standalone:
+                    pages = database.execute("pragma page_count").fetchone()[0]
+                    size = database.execute("pragma page_size").fetchone()[0]
+                    if pages * size != path.stat().st_size:
+                        raise SnapshotError(
+                            "invalid restored database: inconsistent file size"
+                        )
         except sqlite3.Error as error:
             raise SnapshotError(f"invalid restored database: {error}") from error
 

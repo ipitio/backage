@@ -3,6 +3,7 @@
 import sqlite3
 import stat
 from compression import zstd
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -202,55 +203,34 @@ def test_release_snapshot_asset_prefers_current_archive(tmp_path: Path) -> None:
     assert asset.authenticated
 
 
-def test_unhealthy_release_cleanup_stops_at_supported_snapshot(tmp_path: Path) -> None:
-    """Recovery deletes only the leading releases that cannot restore the DB."""
+def test_recovery_only_suggests_a_previous_snapshot(tmp_path: Path) -> None:
+    """An archive-only release stays intact and rollback needs an operator."""
 
-    paths = SnapshotPaths(tmp_path / "index.db")
-    store = SnapshotStore(paths)
-    requests: list[tuple[str, str]] = []
-    latest_reads = 0
+    store = SnapshotStore(SnapshotPaths(tmp_path / "index.db"))
 
     def respond(request: httpx.Request) -> httpx.Response:
-        nonlocal latest_reads
-        requests.append((request.method, request.url.path))
-        if request.method == "DELETE":
-            return httpx.Response(204)
-        latest_reads += 1
-        if latest_reads == 1:
-            return httpx.Response(
-                200,
-                json={"id": 42, "tag_name": "v1", "assets": []},
-            )
+        assert request.method == "GET"
+        assert request.url.path == "/repos/example/bkg/releases"
+        assert request.url.params["per_page"] == "20"
         return httpx.Response(
             200,
-            json={
-                "id": 41,
-                "tag_name": "v0",
-                "assets": [
-                    {
-                        "name": "index.db",
-                        "browser_download_url": "https://objects.example/index.db",
-                    }
-                ],
-            },
+            json=[
+                {
+                    "tag_name": "v2",
+                    "assets": [{"name": "2026.07.16T01.02.03.000004Z.index.db.zst"}],
+                },
+                {
+                    "tag_name": "v1",
+                    "assets": [{"name": "index.db", "url": "https://example.org/db"}],
+                },
+            ],
         )
 
-    messages: list[str] = []
     with _github_client(httpx.MockTransport(respond), "token") as client:
-        deleted = store.delete_unhealthy_releases(
-            client,
-            owner="example",
-            repo="bkg",
-            progress=messages.append,
-        )
-
-    assert deleted == 1
-    assert requests == [
-        ("GET", "/repos/example/bkg/releases/latest"),
-        ("DELETE", "/repos/example/bkg/releases/42"),
-        ("GET", "/repos/example/bkg/releases/latest"),
-    ]
-    assert messages == ["Deleting the latest release..."]
+        hint = store.recovery_hint(client, owner="example", repo="bkg")
+    assert hint
+    assert "v1 / index.db" in hint
+    assert not store.paths.index_db.exists()
 
 
 def test_missing_release_snapshot_asset_is_nonfatal(tmp_path: Path) -> None:
@@ -266,38 +246,23 @@ def test_missing_release_snapshot_asset_is_nonfatal(tmp_path: Path) -> None:
     )
 
 
-def test_unhealthy_release_cleanup_preserves_rotation_archives(tmp_path: Path) -> None:
-    """Recovery cannot delete the sole retained copy of historical data."""
+def test_busy_checkpoint_preserves_previous_snapshot(tmp_path: Path) -> None:
+    """A held read transaction must not produce a stale file copy."""
 
-    store = SnapshotStore(SnapshotPaths(tmp_path / "index.db"))
-    requests: list[tuple[str, str]] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append((request.method, request.url.path))
-        return httpx.Response(
-            200,
-            json={
-                "id": 42,
-                "tag_name": "v2026.7.1",
-                "assets": [
-                    {
-                        "name": "2026.07.16T01.02.03.000004Z.index.db.zst",
-                    }
-                ],
-            },
-        )
-
-    with (
-        _github_client(httpx.MockTransport(respond), "token") as client,
-        pytest.raises(SnapshotError, match="historical database rotation archive"),
-    ):
-        store.delete_unhealthy_releases(
-            client,
-            owner="example",
-            repo="bkg",
-        )
-
-    assert requests == [("GET", "/repos/example/bkg/releases/latest")]
+    paths = SnapshotPaths(tmp_path / "index.db")
+    store = SnapshotStore(paths)
+    _create_database(paths.index_db)
+    archive = store.prepare_database_snapshot()
+    previous = archive.read_bytes()
+    with closing(sqlite3.connect(paths.index_db)) as reader:
+        reader.execute("begin")
+        reader.execute("select * from payload").fetchall()
+        with closing(sqlite3.connect(paths.index_db, isolation_level=None)) as writer:
+            writer.execute("update payload set value = 'new'")
+            with pytest.raises(SnapshotError, match="checkpoint incomplete"):
+                store.prepare_database_snapshot()
+            assert archive.read_bytes() == previous
+    assert _read_payload(store.prepare_database_snapshot()) == "new"
 
 
 def test_release_snapshot_asset_requires_download_url(tmp_path: Path) -> None:
@@ -524,6 +489,18 @@ def test_restore_current_database_snapshot_replaces_after_validation(
     )
 
 
+def test_truncated_snapshot_does_not_replace_database(tmp_path: Path) -> None:
+    """Even a readable schema is insufficient when a page is missing."""
+
+    paths = SnapshotPaths(tmp_path / "index.db")
+    _create_database(paths.index_db)
+    paths.current_db_archive.parent.mkdir()
+    paths.current_db_archive.write_bytes(paths.index_db.read_bytes()[:-1])
+    with pytest.raises(SnapshotError, match="invalid restored database"):
+        SnapshotStore(paths).restore_database_if_needed()
+    assert _read_payload(paths.index_db) == "stored"
+
+
 def test_restore_matching_snapshot_signature_skips_existing_database(
     tmp_path: Path,
 ) -> None:
@@ -533,7 +510,8 @@ def test_restore_matching_snapshot_signature_skips_existing_database(
     store = SnapshotStore(paths)
     paths.current_db_archive.parent.mkdir()
     _create_database(paths.current_db_archive)
-    paths.index_db.write_bytes(b"existing")
+    _create_database(paths.index_db)
+    original = paths.index_db.read_bytes()
     paths.restore_signature.write_text(
         f"{sha256_file(paths.current_db_archive)}\n",
         encoding="utf-8",
@@ -544,16 +522,19 @@ def test_restore_matching_snapshot_signature_skips_existing_database(
     assert result is not None
     assert not result.restored
     assert result.message == "Using existing database; index.db unchanged"
-    assert paths.index_db.read_bytes() == b"existing"
+    assert paths.index_db.read_bytes() == original
 
 
-def test_corrupt_restore_never_replaces_existing_database(tmp_path: Path) -> None:
+@pytest.mark.parametrize("invalid", [b"", b"not sqlite"])
+def test_corrupt_restore_never_replaces_existing_database(
+    tmp_path: Path, invalid: bytes
+) -> None:
     """Invalid archives fail before replacing a usable local database."""
 
     paths = SnapshotPaths(tmp_path / "index.db")
     store = SnapshotStore(paths)
     paths.current_db_archive.parent.mkdir()
-    paths.current_db_archive.write_bytes(b"not sqlite")
+    paths.current_db_archive.write_bytes(invalid)
     _create_database(paths.index_db)
     original_database = paths.index_db.read_bytes()
 

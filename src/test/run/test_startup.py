@@ -23,7 +23,7 @@ from bkg_py.run.startup import (
     RunStartupServices,
 )
 from bkg_py.runtime_names import RunFile
-from bkg_py.snapshots import SnapshotPaths, SnapshotStore
+from bkg_py.snapshots import SnapshotError, SnapshotPaths, SnapshotStore
 from bkg_py.state import StateStore
 from bkg_py.workspace import IndexPackageCatalogTree
 
@@ -75,6 +75,33 @@ def _service(
         ),
         RunStartupExecution(lambda: None, progress.append, now=lambda: 100),
     )
+
+
+def test_startup_does_not_initialize_over_failed_restore(tmp_path: Path) -> None:
+    """A corrupt archive must stop startup before schema creation."""
+
+    database = tmp_path / "index.db"
+    archive = tmp_path / "snapshot" / "index.db"
+    archive.parent.mkdir()
+    archive.write_bytes(b"not a database")
+    service = _service(
+        database,
+        StateStore(tmp_path / "state.env"),
+        OwnerIdentityCache(tmp_path / "cache"),
+        [],
+    )
+    with pytest.raises(SnapshotError, match="invalid restored database"):
+        service.prepare(
+            RunStartupRequest(
+                "2026-06-29",
+                1000,
+                tmp_path / "plan",
+                database,
+                tmp_path / "optout.txt",
+                "example",
+            )
+        )
+    assert not database.exists()
 
 
 def test_startup_prepares_state_plan_cache_and_optouts(tmp_path: Path) -> None:
@@ -201,10 +228,8 @@ def test_startup_completes_small_history_migrations(tmp_path: Path) -> None:
     )
     with sqlite3.connect(database_path) as connection:
         legacy_tables = connection.execute(
-            """
-            select name from sqlite_master
-            where type = 'table' and name in ('packages', 'versions')
-            """
+            "select name from sqlite_master "
+            "where type = 'table' and name in ('packages', 'versions')"
         ).fetchall()
     assert not legacy_tables
 
