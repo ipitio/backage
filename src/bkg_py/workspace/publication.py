@@ -5,14 +5,28 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..files import atomic_text_output
+from ..files import atomic_text_output, owner_line_key
 from ..result import ExitStatus
 from .git import GitCommandRunner, WorkspaceError
 from .index import GitIndexRepository
 from .source import GitSourceRepository
 
 MessageSink = Callable[[str], None]
-_SOURCE_PATHS = (":(top,glob)*.txt", "README.md")
+_SOURCE_PATHS = ("owners.txt", "optout.txt", "README.md")
+
+
+def _reconcile_list(base: str, local: str, upstream: str) -> str:
+    """Replay run removals and additions without reintroducing upstream deletions."""
+
+    original = {owner_line_key(line) for line in base.splitlines()}
+    generated = local.splitlines()
+    removed = original.difference(map(owner_line_key, generated))
+    retained = [
+        line for line in upstream.splitlines() if owner_line_key(line) not in removed
+    ]
+    known = original.union(map(owner_line_key, retained))
+    retained.extend(line for line in generated if owner_line_key(line) not in known)
+    return "".join(f"{line}\n" for line in retained)
 
 
 def _discard_message(_message: str) -> None:
@@ -33,7 +47,59 @@ class GitBranchPublisher(GitCommandRunner):
     def synchronize(self) -> None:
         """Refresh source state before comparing or replacing a daily artifact."""
 
-        self._run(("pull", "--rebase", "--autostash"), required=True)
+        self._run(("pull", "--ff-only", "--no-autostash"), required=True)
+
+    def _synchronize_source(self) -> None:
+        """Fast-forward with overlapping generated edits temporarily set aside."""
+
+        self._run(("fetch", "origin"), required=True)
+        changed = self._run(
+            (
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "HEAD",
+                "@{upstream}",
+                "--",
+                *_SOURCE_PATHS,
+            ),
+            required=True,
+        ).stdout.splitlines()
+        edits: dict[str, tuple[str, str]] = {}
+        for name in changed:
+            path = self.path / name
+            if not path.is_file():
+                continue
+            base = self._run(("show", f"HEAD:{name}"))
+            local = path.read_text(encoding="utf-8")
+            if base.returncode or local != base.stdout:
+                edits[name] = (base.stdout, local)
+
+        try:
+            for name in edits:
+                if self._run(("ls-files", "--error-unmatch", "--", name)).returncode:
+                    (self.path / name).unlink()
+                else:
+                    self._run(
+                        ("restore", "--staged", "--worktree", "--", name), required=True
+                    )
+            self._run(
+                ("merge", "--ff-only", "--no-autostash", "@{upstream}"), required=True
+            )
+        except WorkspaceError, OSError:
+            for name, (_, local) in edits.items():
+                with atomic_text_output(self.path / name) as output:
+                    output.write(local)
+            raise
+
+        for name, (original, local) in edits.items():
+            path = self.path / name
+            content = local
+            if name != "README.md":
+                upstream = path.read_text(encoding="utf-8") if path.exists() else ""
+                content = _reconcile_list(original, local, upstream)
+            with atomic_text_output(path) as output:
+                output.write(content)
 
     def require_unstaged_index(self) -> None:
         """Reject unrelated staged changes before publishing a managed artifact."""
@@ -65,8 +131,6 @@ class GitBranchPublisher(GitCommandRunner):
 
         if not message:
             raise WorkspaceError("Git commit message is required")
-        if synchronize:
-            self.synchronize()
         current = self._run(
             ("branch", "--show-current"),
             required=True,
@@ -76,6 +140,8 @@ class GitBranchPublisher(GitCommandRunner):
                 f"worktree is on branch {current or '<detached>'}, expected {branch}"
             )
 
+        if synchronize:
+            self._synchronize_source()
         add_arguments = (
             ("add", "--all", "--", ".")
             if pathspecs is None
@@ -180,7 +246,7 @@ class UpdateWorkspacePublisher:  # pylint: disable=too-few-public-methods
         ).publish(
             source_branch,
             self.commit_message,
-            pathspecs=_SOURCE_PATHS,
+            pathspecs=(":(top,glob)*.txt", "README.md"),
             synchronize=True,
         )
         self._report_publication(source_committed, "source", source_branch)

@@ -710,6 +710,51 @@ def test_update_publication_keeps_branch_ownership_and_skips_no_op_commits(
     assert _git(repository, "rev-parse", "HEAD").stdout.strip() == source_head
 
 
+def test_publication_replays_list_edits_over_concurrent_requests(
+    tmp_path: Path,
+) -> None:
+    """A PR during a run can edit the same lines without losing either side."""
+
+    repository, remote, index_dir, state_file = _create_publication_workspace(tmp_path)
+    (repository / "owners.txt").write_text(
+        'original-owner\n"withdrawn"\n', encoding="utf-8"
+    )
+    (repository / "optout.txt").write_text("old/pkg\n", encoding="utf-8")
+    _git(repository, "add", "owners.txt", "optout.txt")
+    _git(repository, "commit", "-qm", "initial requests")
+    _git(repository, "push")
+    other = tmp_path / "contributor"
+    _clone_repository(remote, other)
+    (other / "owners.txt").write_text(
+        "original-owner\nnew\nshared\n?\n", encoding="utf-8"
+    )
+    (other / "optout.txt").write_text("new/pkg\n", encoding="utf-8")
+    (other / "README.md").write_text("previous rendering\n", encoding="utf-8")
+    _git(
+        other,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qam",
+        "requests",
+    )
+    _git(other, "push")
+    (repository / "owners.txt").write_text(
+        "withdrawn\nshared\nlocal\n", encoding="utf-8"
+    )
+    (repository / "optout.txt").write_text("old/pkg\nlocal/pkg\n", encoding="utf-8")
+    (repository / "README.md").write_text("generated\n", encoding="utf-8")
+
+    UpdateWorkspacePublisher(repository).publish("index", index_dir, state_file)
+
+    assert _git(remote, "show", "master:owners.txt").stdout == "new\nshared\n?\nlocal\n"
+    assert _git(remote, "show", "master:optout.txt").stdout == "new/pkg\nlocal/pkg\n"
+    assert _git(remote, "show", "master:README.md").stdout == "generated\n"
+    assert not _git(repository, "stash", "list").stdout
+
+
 def test_update_publication_retains_index_commit_when_push_fails(
     tmp_path: Path,
 ) -> None:

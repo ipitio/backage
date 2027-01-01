@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import BinaryIO, TextIO
 
 
+def owner_line_key(line: str) -> str:
+    """Compare requests without their optional quotes and outer whitespace."""
+
+    return line.replace('"', "").strip()
+
+
 def _destination_mode(path: Path, default_mode: int) -> int:
     try:
         return stat.S_IMODE(path.stat().st_mode)

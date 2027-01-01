@@ -3,6 +3,8 @@
 import re
 from collections.abc import Iterable
 
+from ..files import owner_line_key
+
 _IGNORED_OWNER_PATH = re.compile(
     r"^(?:.*/)*(?:solutions|sponsors|enterprise|premium-support)$"
 )
@@ -14,7 +16,7 @@ def normalize_owner_lines(lines: Iterable[str]) -> tuple[str, ...]:
     owners: list[str] = []
     seen: set[str] = set()
     for line in lines:
-        owner = line.replace('"', "").strip()
+        owner = owner_line_key(line)
         if (
             not owner
             or owner == "0/"
