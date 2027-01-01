@@ -204,7 +204,7 @@ class OwnerScanService:  # pylint: disable=too-few-public-methods
         """Run one bounded pass and reconcile only after its final page."""
 
         pages = self.pages.scan(request)
-        if not pages.completed or pages.owner_missing:
+        if not pages.completed or pages.owner_missing or pages.repository_pass:
             return OwnerScanOutcome(pages)
 
         refresh_request = request.package_refresh

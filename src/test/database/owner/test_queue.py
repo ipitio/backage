@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from bkg_py.database.composition import DatabaseRepositories
-from bkg_py.database.models import OwnerScanFailure
+from bkg_py.database.models import OwnerScanFailure, OwnerScanPage, RepositoryCursor
 from bkg_py.database.owner.queue import (
     OwnerQueueAdmission,
     OwnerQueueCandidate,
@@ -192,15 +192,13 @@ def test_candidate_and_queue_admission_roll_back_together(tmp_path: Path) -> Non
     repository = _repository(tmp_path)
     repository.owner_queue.prepare_owner_queue("batch-1", (), 100)
     with sqlite3.connect(tmp_path / "index.db") as connection:
-        connection.execute(
-            """
+        connection.execute("""
             create trigger fail_owner_queue_admission
             before insert on bkg_owner_queue
             begin
                 select raise(abort, 'simulated interruption');
             end
-            """
-        )
+            """)
 
     with pytest.raises(DatabaseError, match="simulated interruption"):
         repository.owner_queue.record_owner_queue_candidates(
@@ -263,6 +261,32 @@ def test_claims_are_bounded_completed_by_parent_and_paused_later(
         ("Alpha", "completed"),
         ("Gamma", "completed"),
     }
+
+
+def test_repository_walk_gets_one_pass_per_run(tmp_path: Path) -> None:
+    """Only normal owner listings continue when a run has spare time."""
+
+    db = _repository(tmp_path)
+    queue = db.owner_queue
+    queue.prepare_owner_queue("batch", ("1/Alpha", "2/Beta"), 100)
+    db.owners.begin_owner_scan("1", "Alpha", "batch:1:100", 100)
+    db.owners.checkpoint_repositories(
+        OwnerScanPage("1", "batch:1:100", 1, 101), RepositoryCursor(51)
+    )
+    for entry in queue.claim_owner_queue_wave("batch", 2, "claim", 102):
+        queue.finish_owner_queue_claim(
+            OwnerQueueCompletion("batch", entry.owner_id, "claim", "paused", 103)
+        )
+    assert queue.activate_paused_owner_queue("batch", 104) == 1
+    assert [e.owner for e in queue.owner_queue_entries("batch", status="ready")] == [
+        "Beta"
+    ]
+    assert queue.activate_paused_owner_queue("batch", 105) == 0
+    resumed = queue.prepare_owner_queue("batch", (), 106)
+    assert [(entry.owner, entry.status) for entry in resumed] == [
+        ("Alpha", "ready"),
+        ("Beta", "ready"),
+    ]
 
 
 def test_startup_recovers_claims_and_removes_stale_generations(tmp_path: Path) -> None:

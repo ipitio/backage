@@ -86,6 +86,7 @@ class PackageRefreshPolicy:
     write_legacy: bool
     use_rest_api: bool
     mode: int
+    require_metrics: bool = False
 
     @property
     def authenticate_html(self) -> bool:
@@ -230,7 +231,10 @@ class PackageRefreshService:  # pylint: disable=too-few-public-methods
                 authenticated=request.policy.authenticate_html,
                 source_package_id=source_package_id,
             )
-            if advertised_metrics is None:
+            if advertised_metrics is None or (
+                request.policy.require_metrics
+                and advertised_metrics == _UNKNOWN_METRICS
+            ):
                 return PackageRefreshResult("metadata_unavailable")
             version_result = self._refresh_versions(
                 request,

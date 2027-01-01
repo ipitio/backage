@@ -8,6 +8,7 @@ from ..models import (
     OwnerScanPackage,
     OwnerScanWorkSelection,
     PackageRef,
+    RepositoryCursor,
 )
 from ..package import progress as batch_progress
 from ..package import records as package_records
@@ -134,9 +135,23 @@ def owner_refresh_plan(
         or bool(row[5])
         or (bool(selection.batch_marker) and not bool(row[8]))
     )
+    recovery = connection.execute(
+        """
+        select repository_offset, repository_page, repository_name
+        from bkg_owner_scans
+        where owner_id = ? and owner = ?
+          and (repository_offset is not null or status = 'partial')
+        """,
+        (selection.owner_id, selection.owner),
+    ).fetchone()
     return OwnerRefreshPlan(
         any(bool(row[6]) for row in rows),
         work,
         any(bool(row[7]) for row in rows),
         known,
+        (
+            RepositoryCursor(int(recovery[0] or 0), int(recovery[1]), str(recovery[2]))
+            if recovery is not None
+            else None
+        ),
     )

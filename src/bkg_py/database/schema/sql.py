@@ -30,6 +30,9 @@ SCHEMA_SQL = (
         started_at integer not null,
         updated_at integer not null,
         next_page integer not null default 1,
+        repository_offset integer,
+        repository_page integer not null default 1,
+        repository_name text not null default '',
         completed_at integer,
         failure_count integer not null default 0,
         retry_after integer not null default 0,
@@ -203,5 +206,19 @@ OWNER_SCAN_SCHEMA_MIGRATIONS = (
     (
         "next_page",
         'alter table "bkg_owner_scans" add column next_page integer not null default 1',
+    ),
+    (
+        "repository_offset",
+        'alter table "bkg_owner_scans" add column repository_offset integer',
+    ),
+    (
+        "repository_page",
+        'alter table "bkg_owner_scans" add column repository_page '
+        "integer not null default 1",
+    ),
+    (
+        "repository_name",
+        'alter table "bkg_owner_scans" add column repository_name '
+        "text not null default ''",
     ),
 )

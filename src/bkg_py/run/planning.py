@@ -54,10 +54,17 @@ class PackageWorkPlanService:  # pylint: disable=too-few-public-methods
             plan = replace(plan, completed=(), pending=plan.packages)
         directory.mkdir(parents=True, exist_ok=True)
         _write_items(directory / RunFile.PACKAGES_ALL, plan.packages)
-        _write_lines(directory / RunFile.ALL_OWNERS_IN_DB, plan.owners)
+        # A published sibling must not consume an unfinished manual request.
+        discovering = set(plan.pending_discovery)
+        _write_lines(
+            directory / RunFile.ALL_OWNERS_IN_DB,
+            tuple(owner for owner in plan.owners if owner not in discovering),
+        )
         _write_lines(
             directory / RunFile.OWNERS_PARTIALLY_UPDATED,
-            plan.partially_updated_owners,
+            tuple(
+                dict.fromkeys((*plan.partially_updated_owners, *plan.pending_discovery))
+            ),
         )
         _write_lines(directory / RunFile.OWNERS_STALE, plan.stale_owners)
         _write_lines(

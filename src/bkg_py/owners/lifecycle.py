@@ -11,8 +11,10 @@ from ..database.models import (
     OwnerRecord,
     OwnerScanCursor,
     OwnerScanPackage,
+    OwnerScanPage,
     OwnerScanResult,
     OwnerScanStart,
+    RepositoryCursor,
 )
 from ..database.owner.scan_repository import OwnerScanRepository
 from ..publication.artifacts import remove_package_artifacts
@@ -147,7 +149,7 @@ class OwnerLifecycleService:  # pylint: disable=too-few-public-methods
             request.batch_marker,
         )
         cursor: OwnerScanCursor | None = None
-        if plan.has_current_data:
+        if plan.has_current_data and plan.repository_cursor is None:
             cursor = self._current_scan(request)
             if cursor is None:
                 work = self.services.package_refresh.select_work(
@@ -183,7 +185,8 @@ class OwnerLifecycleService:  # pylint: disable=too-few-public-methods
                 cursor.marker,
                 cursor.next_page,
                 request.mode,
-                refresh_request,
+                replace(refresh_request, packages=plan.known_packages),
+                repository_cursor=plan.repository_cursor,
             )
         )
         if scan.pages.owner_missing:
@@ -191,6 +194,8 @@ class OwnerLifecycleService:  # pylint: disable=too-few-public-methods
             return OwnerLifecycleResult("missing", scan=scan)
         if not scan.pages.completed:
             return OwnerLifecycleResult("paused", scan=scan)
+        if scan.pages.repository_pass:
+            return self._publish_repository_pass(request, cursor, scan)
         if scan.reconciliation is None:
             raise OwnerUpdateError("completed owner scan has no reconciliation result")
 
@@ -199,6 +204,37 @@ class OwnerLifecycleService:  # pylint: disable=too-few-public-methods
         self._remove_reconciled_files(request, completion)
         self._report_pending(refresh_request.owner, completion)
         return self._publish(request, scan=scan)
+
+    def _publish_repository_pass(
+        self,
+        request: OwnerLifecycleRequest,
+        cursor: OwnerScanCursor,
+        scan: OwnerScanOutcome,
+    ) -> OwnerLifecycleResult:
+        refresh = request.package_refresh
+        plan = self.repository.owner_refresh_plan(
+            refresh.owner_id, refresh.owner, refresh.since, request.batch_marker
+        )
+        if not plan.known_packages:
+            self.repository.checkpoint_repositories(
+                OwnerScanPage(refresh.owner_id, cursor.marker, 1, self.execution.now()),
+                RepositoryCursor(),
+            )
+            raise OwnerUpdateError(
+                f"No public packages confirmed for {refresh.owner}; "
+                "repository discovery cannot establish empty inventory"
+            )
+        result = self._publish(request, scan=scan)
+        if plan.pending_count:
+            raise OwnerUpdateError(
+                f"{plan.pending_count} known package refresh(es) remain unresolved "
+                f"for {refresh.owner}"
+            )
+        self.repository.checkpoint_repositories(
+            OwnerScanPage(refresh.owner_id, cursor.marker, 1, self.execution.now()),
+            None,
+        )
+        return result
 
     def _current_scan(self, request: OwnerLifecycleRequest) -> OwnerScanCursor | None:
         refresh = request.package_refresh
@@ -261,6 +297,7 @@ class OwnerLifecycleService:  # pylint: disable=too-few-public-methods
         empty_recorded = False
         if (
             publication.package_count == 0
+            and not (scan and scan.pages.repository_pass)
             and refresh.since != "0000-00-00"
             and f"{refresh.owner_id}/{refresh.owner}"
             in self.execution.state.get_set(StateKey.DISCOVERED_CONNECTION_OWNERS)

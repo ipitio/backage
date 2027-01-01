@@ -139,8 +139,16 @@ class OwnerBatchEffects:
             if result.outcome == "missing":
                 self._retire(owner, remove_manual=True, announce=True)
             elif result.outcome == "paused":
-                next_page = pages.next_page if pages is not None else 0
-                self.progress(f"Paused {owner.owner} owner scan at page {next_page}")
+                if pages and pages.repository_pass:
+                    self.progress(
+                        f"Paused {owner.owner} repository discovery until next run "
+                        f"after {pages.pages_processed} pages"
+                    )
+                else:
+                    next_page = pages.next_page if pages is not None else 0
+                    self.progress(
+                        f"Paused {owner.owner} owner scan at page {next_page}"
+                    )
             elif result.outcome == "updated":
                 self._remove_manual_owner(owner.owner)
                 self.progress(f"Updated {owner.owner}")

@@ -16,6 +16,7 @@ from ..models import (
     OwnerScanStart,
     OwnerScanWorkSelection,
     PackageRef,
+    RepositoryCursor,
 )
 from . import inventory as owner_inventory
 from . import planning as owner_plans
@@ -80,6 +81,21 @@ class OwnerScanRepository(DatabaseComponent):
             lambda connection: owner_scans.begin_or_resume(
                 connection,
                 start,
+            )
+        )
+
+    def checkpoint_repositories(
+        self,
+        page: OwnerScanPage,
+        cursor: RepositoryCursor | None,
+        packages: tuple[OwnerScanPackage, ...] = (),
+    ) -> None:
+        """Record a repository page, or close an additive pass after publication."""
+
+        self.ensure_schema()
+        self._run_write(
+            lambda connection: owner_inventory.checkpoint_repositories(
+                connection, page, cursor, packages
             )
         )
 

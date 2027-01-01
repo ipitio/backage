@@ -4,7 +4,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from ..database.models import OwnerScanPage, OwnerScanWorkSelection
+from ..database.models import (
+    OwnerScanPackage,
+    OwnerScanPage,
+    OwnerScanWorkSelection,
+    RepositoryCursor,
+)
 from ..database.owner.scan_repository import OwnerScanRepository
 from ..packages.discovery import (
     OwnerListingClient,
@@ -13,8 +18,10 @@ from ..packages.discovery import (
     fetch_package_listing_page,
 )
 from ..packages.inventory_probe import PackageInventoryProbe
+from ..packages.repository_discovery import RepositoryDiscovery
 from .package_updates import (
     OwnerPackageRefreshRequest,
+    OwnerPackageRefreshResult,
     OwnerPackageRefreshService,
 )
 
@@ -39,6 +46,7 @@ class OwnerScanPagesRequest:
     mode: int
     package_refresh: OwnerPackageRefreshRequest
     max_pages: int = _MAX_PAGES_PER_RUN
+    repository_cursor: RepositoryCursor | None = None
 
     def __post_init__(self) -> None:
         if self.start_page < 1:
@@ -56,7 +64,7 @@ class OwnerScanPagesResult:
     completed: bool = False
     owner_missing: bool = False
     first_page_empty: bool = False
-    listing_unavailable: bool = False
+    repository_pass: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +132,11 @@ class OwnerScanPageService:  # pylint: disable=too-few-public-methods
                 )
 
             if fetched.listing_unavailable:
+                if fetched.public_user_id and fetched.public_user_id == owner_id:
+                    self.execution.progress(
+                        f"{fetched.diagnostic}; checking public repos for {owner}"
+                    )
+                    return self._repositories(request)
                 raise PackageDiscoveryError(fetched.diagnostic)
             if fetched.diagnostic:
                 self.execution.progress(fetched.diagnostic)
@@ -140,21 +153,7 @@ class OwnerScanPageService:  # pylint: disable=too-few-public-methods
                 ),
                 page.packages,
             )
-            work = self.repository.owner_scan_packages_needing_refresh(
-                OwnerScanWorkSelection(
-                    owner_id,
-                    owner,
-                    page.packages,
-                    refresh_request.since,
-                    refresh_request.batch_marker,
-                )
-            )
-            selected = self.package_refresh.select_work(
-                replace(refresh_request, packages=page.packages), work
-            )
-            refreshed = self.package_refresh.refresh(
-                replace(refresh_request, packages=selected)
-            )
+            refreshed = self._refresh(refresh_request, page.packages)
             self.repository.exclude_owner_scan_packages(
                 owner_id, request.marker, refreshed.opted_out
             )
@@ -180,3 +179,64 @@ class OwnerScanPageService:  # pylint: disable=too-few-public-methods
             request.max_pages,
             first_page_empty=first_page_empty,
         )
+
+    def _refresh(
+        self,
+        request: OwnerPackageRefreshRequest,
+        packages: tuple[OwnerScanPackage, ...],
+    ) -> OwnerPackageRefreshResult:
+        work = self.repository.owner_scan_packages_needing_refresh(
+            OwnerScanWorkSelection(
+                request.owner_id,
+                request.owner,
+                packages,
+                request.since,
+                request.batch_marker,
+            )
+        )
+        selected = self.package_refresh.select_work(
+            replace(request, packages=packages), work
+        )
+        return self.package_refresh.refresh(replace(request, packages=selected))
+
+    def _repositories(self, request: OwnerScanPagesRequest) -> OwnerScanPagesResult:
+        refresh = request.package_refresh
+        owner = refresh.owner
+        discovery = RepositoryDiscovery(
+            self.client, owner, refresh.owner_id, self.execution.check_stop
+        )
+        cursor = request.repository_cursor or RepositoryCursor()
+        page = OwnerScanPage(refresh.owner_id, request.marker, 1, self.execution.now())
+        self.repository.checkpoint_repositories(page, cursor)
+        # Known unlinked packages remain refreshable even without a profile listing.
+        if refresh.packages:
+            self._refresh(refresh, refresh.packages)
+        public = replace(refresh, policy=replace(refresh.policy, require_metrics=True))
+        count = 0
+        for count, listing in enumerate(discovery.pages(cursor), start=1):
+            if listing.packages:
+                self.repository.checkpoint_repositories(
+                    page, listing.current, listing.packages
+                )
+                result = self._refresh(public, listing.packages)
+                if any(
+                    item.result is None
+                    or item.result.outcome not in {"refreshed", "opted_out"}
+                    for item in result.items
+                ):
+                    raise PackageDiscoveryError(
+                        "Unfinished public package refresh for "
+                        f"{owner}/{listing.current.repository}"
+                    )
+            if listing.following is None:
+                break
+            self.repository.checkpoint_repositories(
+                replace(page, updated_at=self.execution.now()), listing.following
+            )
+            if count >= request.max_pages:
+                return OwnerScanPagesResult(1, count, repository_pass=True)
+        self.execution.progress(
+            f"Checked {count} public repository package page(s) for {owner}; "
+            "owner inventory remains unverified"
+        )
+        return OwnerScanPagesResult(1, count, completed=True, repository_pass=True)

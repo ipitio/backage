@@ -1,8 +1,8 @@
 """Fetch and parse GitHub owner package listing pages."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, cast
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from ..database.models import OwnerScanPackage
@@ -69,6 +69,7 @@ class PackageListingRequest:
     owner: str
     page: int
     mode: int
+    repository: str = ""
 
     def __post_init__(self) -> None:
         if self.owner_type not in _OWNER_TYPES:
@@ -98,7 +99,10 @@ class PackageListingRequest:
         """Build the GitHub HTML listing URL for this request."""
 
         query: list[tuple[str, str | int]] = []
-        if self.owner_type == "users":
+        if self.repository:
+            repo = quote(self.repository, safe="")
+            path = f"https://github.com/{self.owner}/{repo}/packages"
+        elif self.owner_type == "users":
             path = f"https://github.com/{self.owner}"
             query.append(("tab", "packages"))
         else:
@@ -125,20 +129,26 @@ class PackageListingFetch:
     owner_missing: bool = False
     listing_unavailable: bool = False
     diagnostic: str = ""
+    public_user_id: str = ""
 
 
 def parse_package_listing_html(
     html: str,
     request: PackageListingRequest,
     *,
-    resolve_legacy: Callable[[LegacyPackageLink], OwnerScanPackage | None]
-    | None = None,
+    resolve_legacy: (
+        Callable[[LegacyPackageLink], OwnerScanPackage | None] | None
+    ) = None,
 ) -> PackageListingPage:
     """Parse package identities and pagination from one GitHub HTML page."""
 
-    parser = ListingHTMLParser(request.owner_type)
+    parser = ListingHTMLParser(request.owner_type, repository=bool(request.repository))
     parser.feed(html)
     parser.close()
+    if request.repository and not parser.markup.has_region:
+        raise _UnrecognizedPackageListingError(
+            f"missing package results for {request.owner}/{request.repository}"
+        )
     packages = _typed_packages(parser.markup, request)
     legacy_links = {
         urlsplit(anchor.href).path: link
@@ -180,6 +190,13 @@ def parse_package_listing_html(
     _require_listing_coverage(
         parser.markup, request, len(unique_packages), resolved_paths=resolved_paths
     )
+    if request.repository and any(
+        package.repo.casefold() != request.repository.casefold()
+        for package in unique_packages
+    ):
+        raise _IncompletePackageListingError(
+            f"unexpected package association for {request.owner}/{request.repository}"
+        )
     has_more = (
         any(
             _is_listing_pagination(anchor.href, request)
@@ -429,6 +446,25 @@ class PackageListingService:  # pylint: disable=too-few-public-methods
         return parse_package_listing_html(html, request, resolve_legacy=resolve)
 
 
+def _public_user_id(request: PackageListingRequest, value: object) -> str:
+    if (
+        request.page != 1
+        or request.owner_type != "users"
+        or request.visibility != "public"
+        or not isinstance(value, Mapping)
+    ):
+        return ""
+    identity = cast(Mapping[str, object], value)
+    login = identity.get("login")
+    if (
+        identity.get("type") == "User"
+        and isinstance(login, str)
+        and login.casefold() == request.owner.casefold()
+    ):
+        return str(identity.get("id", ""))
+    return ""
+
+
 def fetch_package_listing_page(
     client: OwnerListingClient,
     request: PackageListingRequest,
@@ -438,6 +474,7 @@ def fetch_package_listing_page(
 ) -> PackageListingFetch:
     """Fetch a listing, separating verified absence from unavailable inventory."""
 
+    public_user_id = ""
     try:
         page = PackageListingService(client).fetch(request)
     except _IncompletePackageListingError as error:
@@ -450,8 +487,10 @@ def fetch_package_listing_page(
         diagnostic = str(error)
     except GitHubNotFoundError:
         owner_path = f"{request.owner_type}/{quote(request.owner, safe='')}"
-        if client.rest_json_optional(owner_path) is None:
+        identity = client.rest_json_optional(owner_path)
+        if identity is None:
             return PackageListingFetch(PackageListingPage((), False), True)
+        public_user_id = _public_user_id(request, identity.value)
         diagnostic = (
             f"Package listing returned HTTP 404 for existing owner "
             f"{request.owner} page {request.page}"
@@ -483,4 +522,5 @@ def fetch_package_listing_page(
         PackageListingPage((), False),
         listing_unavailable=True,
         diagnostic=diagnostic,
+        public_user_id=public_user_id,
     )

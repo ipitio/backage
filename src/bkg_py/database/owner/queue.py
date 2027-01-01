@@ -119,7 +119,13 @@ def prepare_generation(
             update "bkg_owner_queue"
             set status = 'ready', claim_token = '', claimed_at = 0,
                 updated_at = ?
-            where generation = ? and status = 'claimed'
+            where generation = ? and (
+                status = 'claimed' or (status = 'paused' and exists (
+                    select 1 from bkg_owner_scans scan
+                    where scan.owner_id = bkg_owner_queue.owner_id
+                      and scan.repository_offset is not null
+                ))
+            )
             """,
             (now, generation),
         )
@@ -415,7 +421,7 @@ def activate_paused(
     generation: str,
     now: int,
 ) -> int:
-    """Make every paused owner eligible for one later continuation pass."""
+    """Resume normal listings; repository walks get one bounded pass per run."""
 
     _validate_generation(generation)
     _validate_time(now)
@@ -425,6 +431,11 @@ def activate_paused(
             update "bkg_owner_queue"
             set status = 'ready', updated_at = ?
             where generation = ? and status = 'paused'
+              and not exists (
+                  select 1 from bkg_owner_scans scan
+                  where scan.owner_id = bkg_owner_queue.owner_id
+                    and scan.repository_offset is not null
+              )
             """,
             (now, generation),
         )
@@ -522,9 +533,11 @@ def _admit(
                 admission.owner,
                 owner_key,
                 min(priority, persisted_priority),
-                admission.reason
-                if priority < persisted_priority
-                else _persisted_reason(connection, generation, persisted_id),
+                (
+                    admission.reason
+                    if priority < persisted_priority
+                    else _persisted_reason(connection, generation, persisted_id)
+                ),
                 cooling_down,
                 reactivated,
                 cooling_down,

@@ -3,9 +3,47 @@
 import sqlite3
 from collections.abc import Sequence
 
-from ..models import OwnerScanPackage
+from ..models import OwnerScanPackage, OwnerScanPage, RepositoryCursor
 from ..support import transaction
-from .scans import require_active
+from .scans import observe_routes, require_active
+
+
+def checkpoint_repositories(
+    connection: sqlite3.Connection,
+    page: OwnerScanPage,
+    cursor: RepositoryCursor | None,
+    packages: Sequence[OwnerScanPackage],
+) -> None:
+    """Checkpoint additive work or finish it without reconciling owner inventory."""
+
+    with transaction(connection):
+        require_active(connection, page.owner_id, page.marker)
+        if cursor is None:
+            connection.execute(
+                """
+                update bkg_owner_scans set status = 'partial', updated_at = ?,
+                    repository_offset = null, repository_page = 1, repository_name = '',
+                    failure_count = 0, retry_after = 0, last_error = ''
+                where owner_id = ?
+                """,
+                (page.updated_at, page.owner_id),
+            )
+        else:
+            observe_routes(connection, page.owner_id, packages)
+            connection.execute(
+                """
+                update bkg_owner_scans set updated_at = ?, repository_offset = ?,
+                    repository_page = ?, repository_name = ?
+                where owner_id = ?
+                """,
+                (
+                    page.updated_at,
+                    cursor.offset,
+                    cursor.page,
+                    cursor.repository,
+                    page.owner_id,
+                ),
+            )
 
 
 def observed(

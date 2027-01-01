@@ -7,9 +7,6 @@ write-erase
 3166886/CoderickLamar
 3167302/Moldieman
 3167521/wasuint
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
 3168086/invokablegmbh
 3168179/ashotmuradian
 3168512/Gerenuk

@@ -126,6 +126,15 @@ class OwnerRefreshSelection:
 
 
 @dataclass(frozen=True)
+class RepositoryCursor:
+    """Next public repository and package page, independent of the profile cursor."""
+
+    offset: int = 0
+    page: int = 1
+    repository: str = ""
+
+
+@dataclass(frozen=True)
 class OwnerRefreshPlan:
     """Current-batch package work and direct-refresh eligibility."""
 
@@ -133,6 +142,7 @@ class OwnerRefreshPlan:
     packages: tuple[OwnerScanPackage, ...]
     has_current_data: bool = False
     known_packages: tuple[OwnerScanPackage, ...] = ()
+    repository_cursor: RepositoryCursor | None = None
 
     @property
     def pending_count(self) -> int:
@@ -222,6 +232,7 @@ class PackageWorkPlan:
     pending: tuple[PackageWorkItem, ...]
     owners: tuple[str, ...]
     scanned_without_packages: tuple[str, ...]
+    pending_discovery: tuple[str, ...] = ()
 
     @property
     def updated_owners(self) -> tuple[str, ...]:

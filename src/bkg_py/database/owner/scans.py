@@ -282,27 +282,7 @@ def _observe(
         for package in packages
     }
     package_values = tuple(identities.values())
-    if any(package.source_package_id for package in package_values):
-        row = connection.execute(
-            f"select owner from {_SCANS} where owner_id = ?", (owner_id,)
-        ).fetchone()
-        if row is None:
-            raise DatabaseError("active owner scan is missing")
-        owner = str(row[0])
-        for package in package_values:
-            if package.source_package_id:
-                package_routes.observe(
-                    connection,
-                    PackageRef(
-                        owner_id,
-                        package.owner_type,
-                        package.package_type,
-                        owner,
-                        package.repo,
-                        package.package,
-                    ),
-                    package.source_package_id,
-                )
+    observe_routes(connection, owner_id, package_values)
     connection.executemany(
         f"""
         delete from {_SCAN_PACKAGES}
@@ -342,6 +322,37 @@ def _observe(
         f"update {_SCANS} set updated_at = ? where owner_id = ?",
         (observed_at, owner_id),
     )
+
+
+def observe_routes(
+    connection: sqlite3.Connection,
+    owner_id: str,
+    packages: Sequence[OwnerScanPackage],
+) -> None:
+    """Persist numeric detail routes without staging a partial listing for removal."""
+
+    if not any(package.source_package_id for package in packages):
+        return
+    row = connection.execute(
+        "select owner from bkg_owner_scans where owner_id = ?", (owner_id,)
+    ).fetchone()
+    if row is None:
+        raise DatabaseError("active owner scan is missing")
+    owner = str(row[0])
+    for package in packages:
+        if package.source_package_id:
+            package_routes.observe(
+                connection,
+                PackageRef(
+                    owner_id,
+                    package.owner_type,
+                    package.package_type,
+                    owner,
+                    package.repo,
+                    package.package,
+                ),
+                package.source_package_id,
+            )
 
 
 def reconcile_package(
@@ -864,6 +875,7 @@ def _finish_completed_scan(
         f"""
         update {_SCANS}
         set status = ?, updated_at = ?, completed_at = ?,
+            repository_offset = null, repository_page = 1, repository_name = '',
             failure_count = ?, retry_after = ?, last_error = ?
         where owner_id = ?
         """,

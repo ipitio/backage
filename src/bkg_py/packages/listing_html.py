@@ -52,12 +52,14 @@ class _ListingRegion:
 class ListingHTMLParser(HTMLParser):
     """Collect only structural evidence, without inferring missing packages."""
 
-    def __init__(self, owner_type: str) -> None:
+    def __init__(self, owner_type: str, *, repository: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.markup = ListingMarkup()
         self._container = (
             "user-packages-list" if owner_type == "users" else "org-packages"
         )
+        if repository:
+            self._container = "repo-packages"
         self._region: _ListingRegion | None = None
 
     def handle_starttag(

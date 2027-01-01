@@ -95,6 +95,13 @@ def load(
             ),
             (selection.since,),
         ).fetchall()
+        discovery_rows = connection.execute("""
+            select owner from bkg_owner_scans
+            where repository_offset is not null
+              and (repository_offset > 0 or repository_page > 1
+                   or repository_name != '' or status = 'running')
+            order by updated_at, owner
+            """).fetchall()
         empty_owner_rows = connection.execute(
             _sql(
                 """
@@ -118,6 +125,7 @@ def load(
         tuple(item for item in all_packages if item.package_ref not in completed_refs),
         tuple(str(row[0]) for row in owner_rows),
         tuple(str(row[0]) for row in empty_owner_rows),
+        tuple(str(row[0]) for row in discovery_rows),
     )
 
 
