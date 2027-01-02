@@ -56,6 +56,14 @@ do not use GitHub's **Sync fork** button for an update that changes those files.
 
 You can use GitHub-hosted runners or your own.
 
+**Database recovery.** A fresh checkout can start without a snapshot only
+when the index tree is empty and there are no releases. If a published
+instance cannot restore its database, retry transient download failures
+with **Manual**. For a missing asset, check the last successful upload and
+restore a verified matching `index.db` to the latest release before retrying.
+An older release suggested in the log is a recovery candidate, not necessarily
+current. Do not delete the index or releases to force a fresh start.
+
 #### GitHub Website
 
 1. Select **Copy the `master` branch only** when creating the fork
